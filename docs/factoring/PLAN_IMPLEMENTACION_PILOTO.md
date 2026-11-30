@@ -100,8 +100,8 @@ Criterio de todas las tareas: ningún test nuevo falla y la cantidad de fallas p
 |---|---|---|---|
 | S-1 | La comisión va a un CVU de MidatoPay configurable | T5 | Sí: `FACTORING_FEE_CVU` |
 | S-2 | El deudor paga el total, sin parciales | T12 | Sí: el monto del pago es siempre el nominal y el cliente no lo manda |
-| S-3 | Solo la clave de cesión transfiere el NFT | T20 | Sí: transferencias y aprobaciones de usuarios revierten |
-| S-4 | Al cobrarse, el NFT queda en la wallet del inversor, sin quemarse | T20 | Sí: el contrato no tiene `burn` |
+| S-3 | Solo la clave de cesión (`CESSION_ROLE`) mueve o quema el NFT, nadie más | T20 | Sí: transferencias, aprobaciones y quemas de usuarios revierten, incluso las del titular. La clave de cesión solo mueve el token del emisor al inversor (`cede`); no hay transferencias arbitrarias |
+| S-4 | Al cobrarse, la clave de cesión quema el NFT (decisión del 27/11/2026; antes: «queda en la wallet del inversor, sin quemarse») | T20, T21 | Sí: `collect` (solo `CESSION_ROLE`) pasa a `Collected` y quema el token en la misma transacción. No hay otra forma de quemar ni de marcar cobrada |
 | S-5 | Con oferta vencida o sin pago, el NFT queda con su titular | T20, T21 | Sí: esos eventos solo cambian el estado |
 | S-6 | 21 días y 72 horas configurables | T5 | Sí: `FACTORING_ACCEPTANCE_DAYS` y `FACTORING_OFFER_HOURS` |
 
@@ -1145,6 +1145,8 @@ contract MidatoInvoiceRegistry is ERC721, AccessControl {
         uint32 days, uint64 discountCents, uint64 advanceCents, uint64 feeCents) external onlyRole(REGISTRAR_ROLE); // Published → Taken
     function cede(uint256 tokenId, address investor, bytes32 paymentEvidenceHash) external onlyRole(CESSION_ROLE);
         // Taken → PaymentsConfirmed → Ceded, con _transfer(issuer, investor, tokenId)
+    function collect(uint256 tokenId, bytes32 paymentEvidenceHash) external onlyRole(CESSION_ROLE);
+        // Ceded o Defaulted → Collected y _burn(tokenId) en la misma transacción (S-4)
     function invoice(uint256 tokenId) external view returns (Invoice memory);
 
     // Transferencias de usuarios deshabilitadas (S-3): revierten con TransfersDisabled()
@@ -1159,9 +1161,11 @@ contract MidatoInvoiceRegistry is ERC721, AccessControl {
 Reglas del contrato:
 
 - `tokenId = uint256(keccak256("MIDATO|invoice|v1|" + uuid))`, calculado en el servidor (T7). Es determinístico: si el resultado de una emisión queda incierto, `invoice(tokenId).status != None` dice si se registró. El UUID no es un dato personal.
-- `setStatus` admite solo: Sent → Accepted (detalle 1 expresa, 2 tácita), Sent → Rejected, Accepted → Published, Taken → Published (detalle 1 neto fallido, 2 resuelto por admin), Published → OfferExpired, Ceded → Collected, Ceded → Defaulted, Defaulted → Collected. Cualquier otra revierte con `InvalidTransition`.
+- `setStatus` admite solo: Sent → Accepted (detalle 1 expresa, 2 tácita), Sent → Rejected, Accepted → Published, Taken → Published (detalle 1 neto fallido, 2 resuelto por admin), Published → OfferExpired, Ceded → Defaulted. Cualquier otra revierte con `InvalidTransition`; en particular, `Collected` no se alcanza por `setStatus`.
 - `cede` exige `Taken`, emite `InvoiceStatusChanged(Taken, PaymentsConfirmed)`, transfiere el NFT con el `_transfer` interno (que no pide aprobación), emite `InvoiceCeded` y `InvoiceStatusChanged(PaymentsConfirmed, Ceded)`.
-- No hay `burn` (S-4). Una oferta vencida o una mora no mueven el NFT (S-5).
+- `collect` exige `Ceded` o `Defaulted` (pago tardío, D-05), emite `InvoiceStatusChanged(from, Collected, 0, paymentEvidenceHash)` y quema el NFT con el `_burn` interno (log `Transfer(inversor, 0x0, tokenId)`). Es la única forma de quemar (S-4).
+- Solo `CESSION_ROLE` mueve o quema tokens, nadie más (S-3). Una oferta vencida o una mora no mueven el NFT (S-5).
+- Después de quemar, `ownerOf` revierte pero `invoice(tokenId)` sigue devolviendo los datos con estado `Collected`. `register` exige estado `None`, así que un `tokenId` quemado no se puede volver a emitir.
 - `tokenURI` queda vacío (sin `baseURI`); la información está en eventos y en `invoice()` (MD-04).
 - El contrato no recibe valor ni tiene funciones `payable`. No guarda CUIT, nombres, CVU ni documentos.
 - Montos en centavos de ARS (`uint64`), fechas como entero `AAAAMMDD` para leerlas en el explorer.
@@ -1188,7 +1192,8 @@ Sin Foundry instalado no se midió. Estimación a confirmar con `forge test --ga
 | `setStatus` | 35.000 a 50.000 | 0,0007 a 0,0010 USDC | hasta 0,0020 USDC |
 | `recordTaken` | 55.000 a 75.000 | 0,0011 a 0,0015 USDC | hasta 0,0030 USDC |
 | `cede` | 70.000 a 90.000 | 0,0014 a 0,0018 USDC | hasta 0,0036 USDC |
-| Ciclo típico (register, accepted, published, taken, cede, collected: 6 transacciones) | unos 500.000 | unos 0,01 USDC | unos 0,02 USDC |
+| `collect` (estado + burn) | 40.000 a 60.000 | 0,0008 a 0,0012 USDC | hasta 0,0024 USDC |
+| Ciclo típico (register, accepted, published, taken, cede, collect: 6 transacciones) | unos 500.000 | unos 0,01 USDC | unos 0,02 USDC |
 | Despliegue del contrato | 2.500.000 a 3.500.000 | 0,05 a 0,07 USDC | hasta 0,14 USDC |
 
 Con 1 USDC en la EOA del registro alcanza para el despliegue y decenas de facturas.
@@ -1197,9 +1202,10 @@ Con 1 USDC en la EOA del registro alcanza para el despliegue y decenas de factur
 
 `contracts/test/MidatoInvoiceRegistry.t.sol`:
 
-- Roles: solo `REGISTRAR_ROLE` registra, cambia estado y registra términos; solo `CESSION_ROLE` cede; el admin puede revocar al operador y después el operador no puede operar.
+- Roles: solo `REGISTRAR_ROLE` registra, cambia estado y registra términos; solo `CESSION_ROLE` cede y cobra (`collect`); el admin puede revocar al operador y después el operador no puede operar.
 - Transferencias: `transferFrom`, las dos `safeTransferFrom`, `approve` y `setApprovalForAll` revierten con `TransfersDisabled`, incluso llamadas por el dueño.
-- Ciclo completo con `vm.expectEmit` en cada evento y `ownerOf` antes y después de `cede`.
+- Burn: `collect` sin `CESSION_ROLE` revierte (incluido el inversor titular y el admin); `collect` desde Published, Taken o Collected revierte; después de `collect`, `ownerOf` revierte, `invoice()` dice `Collected` y `register` con ese `tokenId` revierte; `collect` desde Defaulted también quema; `setStatus(..., Collected)` revierte.
+- Ciclo completo con `vm.expectEmit` en cada evento y `ownerOf` antes y después de `cede` y de `collect`.
 - Neto fallido: Taken → Published → Taken otra vez y después cede.
 - Transiciones inválidas revierten con `InvalidTransition` (por ejemplo Sent → Taken, Collected → Defaulted, cede desde Published).
 - Registro inválido: `tokenId` 0, emisor cero, hash cero, nominal cero, vencimiento anterior a la emisión, `tokenId` repetido.
@@ -1225,8 +1231,10 @@ forge script script/DeployRegistry.s.sol --rpc-url $ARC_RPC --account midato-reg
 En «Stack», reemplazar la línea de contratos:
 
 ```text
-- Contracts: one of our own, `MidatoInvoiceRegistry` (`contracts/`), an ERC-721 registry for the invoice cession pilot. It holds no funds, accepts no value and moves no USDC; it records hashes, statuses, dates and ARS amounts in cents. Users cannot transfer its tokens; only the cession key moves them. Every payment still calls the Arc Memo contract, which forwards an ERC-20 `transfer` to USDC.
+- Contracts: one of our own, `MidatoInvoiceRegistry` (`contracts/`), an ERC-721 registry for the invoice cession pilot. It holds no funds, accepts no value and moves no USDC; it records hashes, statuses, dates and ARS amounts in cents. Nobody but the cession key (`CESSION_ROLE`) can move or burn its tokens: it moves a token only from the issuer to the investor (`cede`) and burns it only through `collect`, once the debtor's payment to the investor is confirmed. Users, including the token holder, can neither transfer, approve nor burn. Every payment still calls the Arc Memo contract, which forwards an ERC-20 `transfer` to USDC.
 ```
+
+Aprobado por el usuario el 27/11/2026 (con el agregado del burn) y aplicado en T19.
 
 En «Transactions», agregar:
 

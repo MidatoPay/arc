@@ -49,6 +49,8 @@ Key files:
 - `netlify/functions/lib/reconcile.js` — wallet history from the Arc system emitter `Transfer` logs.
 - `netlify/functions/lib/rpcProxy.js` — `/rpc` (Arc reads only) and `/eth-rpc` (Chainlink only) allowlists.
 - `db/schema.sql`, `db/migrations/*.sql` — Postgres DDL.
+- `contracts/` — Foundry project of `MidatoInvoiceRegistry`, the ERC-721 registry of the invoice cession pilot (the only contract of our own; see `ARC-RULES.md`).
+- `netlify/functions/lib/factoringRegistry.js` — server writer of the registry: signs and tracks the queued `factoring_chain_events`.
 
 ### Auth & wallet
 

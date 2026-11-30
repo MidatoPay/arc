@@ -21,7 +21,7 @@ Marcas: **[V]** verificado en una fuente oficial o primaria; **[S]** fuente secu
 | Plazo mínimo | Ninguno. Se bloquea solo si al aceptar quedan 0 días o menos hasta el vencimiento |
 | Comisión de MidatoPay | 2,5% del descuento, a cargo del inversor. El emisor paga exactamente el 35% TNA. Se cobra en el instante de la acreditación |
 | Pagos | Dinero real, en pesos, fuera de la cadena. Al aceptar, MidatoPay ordena automáticamente dos transferencias desde la cuenta de 21 Millions del inversor: el neto al CVU del emisor y la comisión al CVU de MidatoPay. Desde la fecha de vencimiento, el deudor elige en la app la factura que paga y se transfiere el nominal desde su cuenta al CVU del inversor. Si no paga, la factura pasa a mora al día siguiente del vencimiento |
-| NFT | Un ERC-721 real por factura en Arc Mainnet. Funciona como registro público de los contratos, las emisiones y lo que debería suceder. Se emite a la wallet del emisor cuando la factura se envía al deudor. Solo la clave de cesión de MidatoPay puede transferirlo, y lo pasa automáticamente al inversor cuando se completa el pago al emisor. El emisor no firma nada: acepta esa condición en el contrato marco |
+| NFT | Un ERC-721 real por factura en Arc Mainnet. Funciona como registro público de los contratos, las emisiones y lo que debería suceder. Se emite a la wallet del emisor cuando la factura se envía al deudor. Solo la clave de cesión de MidatoPay (`CESSION_ROLE`) puede moverlo o quemarlo, nadie más. Lo pasa automáticamente al inversor cuando se completa el pago al emisor, y lo quema con `collect` cuando se confirma que el deudor le pagó al inversor. El emisor no firma nada: acepta esa condición en el contrato marco |
 | Datos on-chain | Hashes de documentos (contrato marco, anexo de cesión, factura, términos), estados, fechas y montos visibles (nominal, descuento, comisión, vencimiento). Ningún dato personal: sin CUIT ni nombres |
 | Eventos on-chain | Todo el ciclo: enviada, aceptada (expresa o tácita), rechazada, publicada, oferta vencida, tomada, pagos confirmados, cedida, cobrada, en mora. Unas 7 u 8 transacciones por factura, con gas en USDC pagado por MidatoPay |
 | Herramientas del contrato | Foundry con el ERC-721 de OpenZeppelin |
@@ -184,8 +184,8 @@ Comunicado oficial **[V]**: amplía el régimen de tokenización a los valores n
 
 - La comisión va a un CVU de MidatoPay, configurable.
 - El deudor paga el total; no hay pagos parciales.
-- Los usuarios no pueden transferir el NFT; solo la clave de cesión de MidatoPay.
-- Al cobrarse, el NFT queda en la wallet del inversor como registro, sin quemarse.
+- Los usuarios, incluido el titular, no pueden transferir, aprobar ni quemar el NFT; solo la clave de cesión de MidatoPay (`CESSION_ROLE`).
+- Al cobrarse, la clave de cesión quema el NFT con `collect` (decisión del 27/11/2026, reemplaza «queda en la wallet del inversor, sin quemarse»). Los datos y eventos de la factura siguen consultables en el contrato.
 - Si la oferta vence o el deudor no paga, el NFT queda con su titular en ese momento.
 - El plazo de 21 días y las 72 horas son configurables.
 
