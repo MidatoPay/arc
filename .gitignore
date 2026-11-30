@@ -11,3 +11,14 @@ factoring-parties*.json
 contracts/out
 contracts/cache
 contracts/broadcast
+# Credentials kept as files: Aiven CA, ARCA WSAA certificate and key, any private key.
+*.pem
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+*.env
+# Logs can carry tokens, request bodies or personal data.
+*.log
+npm-debug.log*
