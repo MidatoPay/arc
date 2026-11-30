@@ -60,7 +60,7 @@ Un emisor carga una factura (formulario «SIMULADA» o QR fiscal) contra un deud
 | P-05 | Credenciales de máquina de 21 Millions: `nx_test_…` (staging) y `nx_live_…` (producción). Vencen a los 90 días salvo otro plazo **[V]** | Usuario | Modo `live` de T11 a T13 y T24 | Pendiente |
 | P-06 | CVU de MidatoPay para la comisión | Usuario | T24 (configuración) | Pendiente |
 | P-07 | Cuentas de 21 Millions de las partes: inversor y deudor con `customer_id`, rail ARS aprobado y saldo; emisor con CVU de destino | Usuario | T24 | Pendiente |
-| P-08 | Clave nueva del registro on-chain (EOA dedicada, nunca `TREASURY_SECRET_KEY`), dirección de administración del contrato (fría, fuera del servidor) y unos 1 USDC de gas en la EOA | Usuario | Despliegue en T23 y T24 | Pendiente |
+| P-08 | Wallets de servidor de Privy del registro (operador y admin, creadas con `npm run factoring:registry-wallets`; nunca `TREASURY_SECRET_KEY`) y unos 1 USDC de gas en la wallet del operador | Usuario | Despliegue en T23 y T24 | Pendiente |
 | P-09 | Cambio de `ARC-RULES.md` aprobado (texto propuesto en 8.6) | Usuario | T19 y todo lo que sigue en la fase 6 | Pendiente. `ARC-RULES.md` dice hoy «Contracts: none of our own» |
 | P-10 | Documentos legales: contrato marco (su SHA-256 va a `FACTORING_FRAMEWORK_SHA256`), plantilla del anexo de cesión, términos del inversor con el débito inmediato, consentimiento de los deudores | Usuario y legales | Envío real (T24); el código usa una plantilla de prueba | Pendiente |
 | P-11 | Confirmación escrita de 21 Millions de que el partner puede ordenar retiros entre clientes así (MD-06) | Usuario | T24 | Pendiente |
@@ -123,7 +123,7 @@ Son casos que las decisiones no resuelven. La recomendación es la lectura que m
 | D-10 | Archivo de la factura | T3, T17 | No se guarda el archivo. El cliente decodifica el QR y manda el texto; el servidor lo vuelve a parsear. Sin PDF en el piloto |
 | D-11 | Tácita para facturas viejas | T8 | Se respeta «21 días desde la emisión»: una factura enviada con más de 21 días de emitida se acepta tácitamente en la siguiente corrida, sin ventana para el deudor. La UI del emisor lo advierte antes de enviar. Si se quiere una ventana mínima, es una regla nueva a decidir |
 | D-12 | Feriados bancarios | T2 | Lista versionada en `src/arBankHolidays.js` para 2026 y 2027, cargada desde la fuente oficial y aprobada por el usuario. Solo afecta FCE (art. 18) |
-| D-13 | Claves del registro | T20, T21 | Una sola EOA de servidor con `REGISTRAR_ROLE` y `CESSION_ROLE` (una sola secuencia de nonces, orden estricto) y `DEFAULT_ADMIN_ROLE` en otra dirección fría, que puede revocar y rotar |
+| D-13 | Claves del registro | T20, T21 | Una sola wallet de servidor de Privy (operador) con `REGISTRAR_ROLE` y `CESSION_ROLE` (una sola secuencia de nonces, orden estricto) y `DEFAULT_ADMIN_ROLE` en otra wallet de servidor de Privy, que puede revocar y rotar. Las dos firman con las credenciales de la app, sin policies (decisión del usuario) |
 | D-14 | Invocación del contrato | T19, T21 | Llamada directa al contrato, sin Memo (sección 8.2) |
 | D-15 | Dependencias de Solidity | T20 | `@openzeppelin/contracts` y `forge-std` como `devDependencies` exactas de npm, con remappings de Foundry, en vez de submódulos git. Requiere OK para instalar dependencias |
 | D-16 | Cuándo se habilita el NFT | T5 | `FACTORING_NFT_ENABLED=true` solo con pagos `live` contra 21 Millions `production`. Así el registro público de Mainnet no recibe pagos simulados ni de staging |
@@ -567,7 +567,7 @@ Formato de cada tarea: objetivo, archivos, interfaces, reglas, tests, verificaci
   - Aceptación: el usuario aprobó el texto exacto antes del commit.
 
 - [ ] **T20. Contrato de registro.** Esfuerzo M. Depende de T19, P-01 y D-15.
-  - Archivos a crear: `contracts/foundry.toml`, `contracts/remappings.txt`, `contracts/src/MidatoInvoiceRegistry.sol`, `contracts/test/MidatoInvoiceRegistry.t.sol`, `contracts/script/DeployRegistry.s.sol`, `contracts/abi/MidatoInvoiceRegistry.abi.json` (salida de `forge inspect MidatoInvoiceRegistry abi`, commiteada), `test/factoring-registry-abi.test.js`.
+  - Archivos a crear: `contracts/foundry.toml`, `contracts/remappings.txt`, `contracts/src/MidatoInvoiceRegistry.sol`, `contracts/test/MidatoInvoiceRegistry.t.sol`, `contracts/script/DeployRegistry.s.sol` (después reemplazado por `scripts/factoring-registry-deploy.js`, que firma con la wallet de Privy del operador), `contracts/abi/MidatoInvoiceRegistry.abi.json` (salida de `forge inspect MidatoInvoiceRegistry abi`, commiteada), `test/factoring-registry-abi.test.js`.
   - Archivos a modificar: `package.json` (con OK: `devDependencies` exactas de `@openzeppelin/contracts` 5.x y `forge-std`; script `"contracts:test": "cd contracts && forge test"`), `package-lock.json`, `.gitignore` (`contracts/out`, `contracts/cache`, `contracts/broadcast`).
   - Contenido: sección 8.
   - Tests: los de forge de la sección 8.4; el test de Node compara selectores y topics del ABI commiteado con el `Interface` de `lib/factoringRegistry.js` (cuando exista en T21; en T20, con el `Interface` armado en el propio test).
@@ -581,7 +581,8 @@ Formato de cada tarea: objetivo, archivos, interfaces, reglas, tests, verificaci
   - Interfaces:
     ```js
     export const REGISTRY = new Interface([...]);            // firmas de la sección 8.1
-    export function registrySettings(env=process.env)        // dirección, clave (0x+64 hex), NFT encendido
+    export function registrySettings(env=process.env)        // dirección, wallet de Privy del operador (ID + dirección), NFT encendido
+    export function registrySigner(env=process.env, privy)   // firmante de Privy: signTransaction y verificación de lo firmado
     export async function nextRegistryNonce(db, signer, network, rpc)   // como nextTreasuryNonce (lib/paymentWorker.js, línea 12), sobre factoring_chain_events
     export function encodeChainEvent(event)                  // kind + args → data
     export async function settleChainEvent(db, event, adapters={})      // como settlePayout (línea 20)
@@ -1174,7 +1175,7 @@ Reglas del contrato:
 
 ### 8.2 Cómo se invoca desde el servidor
 
-Llamada directa al contrato (D-14): `to = FACTORING_REGISTRY_ADDRESS`, `data = REGISTRY.encodeFunctionData(...)`, `value = 0`, EIP-1559, firmada con `FACTORING_REGISTRY_SECRET_KEY`.
+Llamada directa al contrato (D-14): `to = FACTORING_REGISTRY_ADDRESS`, `data = REGISTRY.encodeFunctionData(...)`, `value = 0`, EIP-1559, firmada por la wallet de servidor de Privy del operador (`FACTORING_REGISTRY_WALLET_ID`) con `privy.walletApi.ethereum.signTransaction`. Privy solo firma: el servidor difunde, así se mantienen el nonce bajo lock, la persistencia antes del broadcast y los rebroadcasts idénticos. La firma se acepta solo si `unsignedSerialized`, `from` (`FACTORING_REGISTRY_OPERATOR`) y `chainId` coinciden con lo pedido; si no, el evento va a revisión con `chain_signer_mismatch` sin guardar ni enviar nada. Antes de la primera firma se comprueba con `getWallet` que el ID corresponde a esa dirección.
 
 No se usa el contrato Memo porque:
 
@@ -1182,7 +1183,7 @@ No se usa el contrato Memo porque:
 - `Memo.memo` ejecuta la llamada preservando al EOA como `msg.sender` (precompile `CallFrom`) **[V]**, así que funcionaría con los roles, pero agrega un evento `Memo` y calldata duplicada sin aportar información, y suma gas.
 - Con llamada directa, la verificación del recibo mira solo los logs del registro (`verifyRegistryReceipt`), igual que `transferWorker.js` mira solo el `Transfer` de USDC.
 
-El patrón de firma es el de `settlePayout` (`lib/paymentWorker.js`, líneas 20 a 63) y `prepareTreasuryPayout` (`lib/treasuryPayout.js`) con estos cambios: otra clave, nonce calculado sobre `factoring_chain_events`, destino el registro en vez de Memo y verificación de logs del registro en vez del `Transfer` de USDC.
+El patrón de firma es el de `settlePayout` (`lib/paymentWorker.js`, líneas 20 a 63) y `prepareTreasuryPayout` (`lib/treasuryPayout.js`) con estos cambios: otro firmante (wallet de Privy en vez de clave local), nonce calculado sobre `factoring_chain_events`, destino el registro en vez de Memo y verificación de logs del registro en vez del `Transfer` de USDC.
 
 ### 8.3 Gas estimado [P]
 
@@ -1198,7 +1199,7 @@ Medido en T20 con `forge test --gas-report` (forge 1.7.1, solc 0.8.28, optimizer
 | Ciclo típico (register, accepted, published, taken, cede, collect: 6 transacciones) | unos 500.000 | unos 0,01 USDC | unos 0,02 USDC |
 | Despliegue del contrato | 2.500.000 a 3.500.000 | 0,05 a 0,07 USDC | hasta 0,14 USDC |
 
-Con 1 USDC en la EOA del registro alcanza para el despliegue y decenas de facturas.
+Con 1 USDC en la wallet del operador alcanza para el despliegue y decenas de facturas.
 
 ### 8.4 Tests con forge
 
@@ -1220,13 +1221,23 @@ Configuración: `contracts/foundry.toml` con `src = "src"`, `test = "test"`, `sc
 
 ### 8.5 Despliegue (solo con autorización, T24)
 
-`contracts/script/DeployRegistry.s.sol` lee `FACTORING_REGISTRY_ADMIN` y `FACTORING_REGISTRY_OPERATOR` del entorno. Se corre con la clave en un keystore de Foundry (`cast wallet import`) y nunca en la línea de comandos:
+Los dos roles son wallets de servidor de Privy creadas con las credenciales de la app (`VITE_PRIVY_APP_ID`, `PRIVY_APP_SECRET`), sin policies (decisión del usuario):
+
+- Operador (`FACTORING_REGISTRY_WALLET_ID`, `FACTORING_REGISTRY_OPERATOR`): `REGISTRAR_ROLE` y `CESSION_ROLE`. Firma cada escritura y el despliegue.
+- Admin (`FACTORING_REGISTRY_ADMIN_WALLET_ID`, `FACTORING_REGISTRY_ADMIN`): `DEFAULT_ADMIN_ROLE`, solo otorga y revoca roles. El constructor revierte `InvalidRoles` si es igual al operador.
+
+Pasos:
 
 ```text
-forge script script/DeployRegistry.s.sol --rpc-url $ARC_RPC --account midato-registry --broadcast --with-gas-price 40gwei --priority-gas-price 0
+npm run factoring:registry-wallets                  # una vez: crea o busca las dos wallets e imprime ID y dirección
+npm run contracts:build                             # bytecode en contracts/out
+npm run factoring:registry-deploy                   # dry run: valida, estima y hace firmar a Privy; no envía nada
+npm run factoring:registry-deploy -- --broadcast    # irreversible, gasta USDC real: solo con autorización
 ```
 
-`--with-gas-price` deja `maxFeePerGas` por encima del piso de 20 gwei **[S]** (confirmar con `forge script --help` de la versión instalada); una transacción debajo del piso se descarta sin error **[V]**. Después: guardar la dirección en `FACTORING_REGISTRY_ADDRESS`, comprobar con `cast call <dir> "hasRole(bytes32,address)"` que el operador tiene los dos roles y que la EOA del servidor no tiene `DEFAULT_ADMIN_ROLE`.
+`npm run factoring:registry-wallets` usa los IDs que ya estén en el entorno y nunca los recrea; las nuevas se crean con una idempotency key fija, que Privy guarda por tiempo limitado, así que las líneas impresas se pegan en `.env` y Netlify enseguida.
+
+`scripts/factoring-registry-deploy.js` exige Arc Mainnet (5042) en la configuración y en el RPC, que `FACTORING_REGISTRY_ADDRESS` esté vacío, que el ABI del build coincida con `contracts/abi/MidatoInvoiceRegistry.abi.json`, que el operador no tenga transacciones pendientes y que el saldo cubra `gasLimit × maxFeePerGas`. Firma una creación de contrato EIP-1559 con `feeFields` (piso de 20 gwei) y la verifica igual que las escrituras. Con `--broadcast` guarda la transacción firmada en `contracts/broadcast/privy-deploy-5042.json` (ignorado por git) antes de enviarla; volver a correrlo solo sigue o reenvía esos mismos bytes, y un nonce consumido por otra transacción frena con `deploy_nonce_consumed`. Con el receipt comprueba la dirección, el código y los roles (`hasRole`: admin con `DEFAULT_ADMIN_ROLE`, operador con los dos roles y sin admin) e imprime `FACTORING_REGISTRY_ADDRESS=…`.
 
 ### 8.6 Texto propuesto para `ARC-RULES.md` (propuesta, no aplicada)
 
@@ -1241,7 +1252,7 @@ Aprobado por el usuario el 27/11/2026 (con el agregado del burn) y aplicado en T
 En «Transactions», agregar:
 
 ```text
-- Registry writes are signed only by `FACTORING_REGISTRY_SECRET_KEY` (server-side, separate from the treasury key) and follow the same rules: EIP-1559 at or above the 20 gwei floor, nonce assigned under a database lock, signed transaction persisted before broadcasting, identical rebroadcasts only, manual review for reverted receipts or consumed nonces, and outcomes verified from the registry logs of the receipt.
+- Registry writes are signed by a Privy server wallet (`FACTORING_REGISTRY_WALLET_ID`), separate from the treasury key, through the Privy API with the app credentials, and follow the same rules: EIP-1559 at or above the 20 gwei floor, nonce assigned under a database lock, signed transaction persisted before broadcasting, identical rebroadcasts only, manual review for reverted receipts or consumed nonces, and outcomes verified from the registry logs of the receipt.
 ```
 
 En «Transactions», reemplazar la última línea:
@@ -1333,19 +1344,22 @@ Todas son server-side. Ninguna lleva `VITE_`: la UI recibe lo que necesita de `G
 | `TWENTYONE_WEBHOOK_SECRET` | vacío | **Sí** | Secreto `whsec_…` del webhook (T15) |
 | `FACTORING_NFT_ENABLED` | `false` | No | Encender el escritor on-chain (D-16) |
 | `FACTORING_REGISTRY_ADDRESS` | vacío | No | Dirección del contrato desplegado |
-| `FACTORING_REGISTRY_SECRET_KEY` | vacío | **Sí** | Clave EVM (`0x` + 64 hex) con `REGISTRAR_ROLE` y `CESSION_ROLE`; distinta de `TREASURY_SECRET_KEY` |
+| `FACTORING_REGISTRY_WALLET_ID` | vacío | No | ID de la wallet de servidor de Privy del operador (`REGISTRAR_ROLE` y `CESSION_ROLE`); firma con `VITE_PRIVY_APP_ID` y `PRIVY_APP_SECRET`. Reemplaza a la antigua clave EVM local |
+| `FACTORING_REGISTRY_OPERATOR` | vacío | No | Dirección de esa wallet; la firma de Privy tiene que venir de ella |
+| `FACTORING_REGISTRY_ADMIN_WALLET_ID` | vacío | No | ID de la wallet de servidor de Privy del admin (`DEFAULT_ADMIN_ROLE`), distinta del operador. Solo la usan los scripts |
+| `FACTORING_REGISTRY_ADMIN` | vacío | No | Dirección del admin; argumento del constructor |
 | `FACTORING_ARCA_CHECK` | `false` | No | Constatación WSCDC (T22). Usa las variables `ARCA_*` del handoff 8.5 |
 
 Variables que ya existen y se reutilizan: `AIVEN_PG_URL`, `AIVEN_PG_CA_CERT`, `PRIVY_APP_SECRET`, `VITE_PRIVY_APP_ID`, `ARC_RPC`, `PAYMENTS_BASE_URL`, `INTERNAL_WORKER_SECRET`.
 
-Los tres secretos nuevos llevan `SECRET` en el nombre: si alguien los carga como `VITE_…`, `scripts/public-env-policy.js` (regex `^VITE_.*(?:SECRET|PRIVATE_KEY|…)`) frena el build.
+El registro no tiene secreto propio: quien tenga `PRIVY_APP_SECRET` puede firmar con sus wallets (riesgo aceptado por el usuario; sin policies de Privy). Los secretos nuevos llevan `SECRET` en el nombre: si alguien los carga como `VITE_…`, `scripts/public-env-policy.js` (regex `^VITE_.*(?:SECRET|PRIVATE_KEY|…)`) frena el build.
 
 ### 10.2 Validaciones de `factoringSettings` (T5)
 
 - Enteros en rango: tasa de 1 a 20000, comisión de 0 a 10000, plazo de 1 a 365 días, oferta de 1 a 720 horas.
 - `simulated` exige `FACTORING_NFT_ENABLED` distinto de `true`.
 - `live` exige `TWENTYONE_SECRET_KEY` con el prefijo de `TWENTYONE_ENVIRONMENT` y `FACTORING_MAX_NOMINAL_CENTS`.
-- `FACTORING_NFT_ENABLED=true` exige `live`, `TWENTYONE_ENVIRONMENT=production`, una dirección válida en `FACTORING_REGISTRY_ADDRESS` y una clave válida en `FACTORING_REGISTRY_SECRET_KEY` (D-16).
+- `FACTORING_NFT_ENABLED=true` exige `live`, `TWENTYONE_ENVIRONMENT=production`, una dirección válida en `FACTORING_REGISTRY_ADDRESS`, un ID válido en `FACTORING_REGISTRY_WALLET_ID` y una dirección válida en `FACTORING_REGISTRY_OPERATOR` (D-16).
 - `FACTORING_FEE_CVU` de 22 dígitos.
 - Los errores nombran la variable, nunca su valor.
 
@@ -1391,8 +1405,8 @@ Con `npm run dev:full` (Netlify dev, `http://localhost:8888`), una base local o 
 | 3 | ⚠ Cargar las partes reales con `npm run factoring:parties -- <ruta fuera del repo>` | Totales correctos; ningún dato personal en la salida |
 | 4 | Consultar `/limits` del inversor y del deudor (con `nx_live_` en una consola local, sin crear órdenes) y elegir el nominal: la comisión tiene que superar `min_amount`. A 30 días la comisión es cerca de 0,07% del nominal, así que con un mínimo de ARS 1 el nominal tiene que ser de al menos unos ARS 1.431; a 7 días, unos ARS 6.000. Recomendado: ARS 10.000 a 7 días (comisión 1,67) | Montos dentro de `min_amount`, `max_amount` y `available` |
 | 5 | ⚠ Push del branch y deploy a producción | `npm run functions:check` en verde antes del push |
-| 6 | ⚠ Desplegar el contrato en Arc Mainnet (8.5) desde un keystore, con la dirección admin fría | Contrato y roles visibles en `explorer.arc.io` |
-| 7 | ⚠ Fondear la EOA del registro con unos 1 USDC y cargar `FACTORING_REGISTRY_ADDRESS` y `FACTORING_REGISTRY_SECRET_KEY` en Netlify | `npm run factoring:check` informa saldo de gas suficiente |
+| 6 | Crear las wallets de los roles con `npm run factoring:registry-wallets` y cargar `FACTORING_REGISTRY_WALLET_ID`, `FACTORING_REGISTRY_OPERATOR`, `FACTORING_REGISTRY_ADMIN_WALLET_ID` y `FACTORING_REGISTRY_ADMIN` en `.env` y Netlify | IDs y direcciones impresos; operador y admin distintos |
+| 7 | ⚠ Fondear la wallet del operador con unos 1 USDC y desplegar el contrato en Arc Mainnet (8.5) con `npm run factoring:registry-deploy -- --broadcast` después del dry run; cargar `FACTORING_REGISTRY_ADDRESS` en `.env` y Netlify | El script confirma receipt, código y roles; contrato visible en `explorer.arc.io` |
 | 8 | ⚠ Cargar `TWENTYONE_SECRET_KEY=nx_live_…`, `TWENTYONE_ENVIRONMENT=production`, `FACTORING_FEE_CVU`, `FACTORING_FRAMEWORK_SHA256`, `FACTORING_MAX_NOMINAL_CENTS`, `FACTORING_PAYMENTS_MODE=live`, `FACTORING_NFT_ENABLED=true` y la allowlist con los tres usuarios del piloto | `npm run factoring:check` en verde |
 | 9 | El emisor carga la factura simulada del paso 4 y la envía | `register` confirmado en el explorer; el NFT está en la wallet del emisor |
 | 10 | El deudor la acepta | `accepted` y `published` confirmados |
@@ -1400,7 +1414,7 @@ Con `npm run dev:full` (Netlify dev, `http://localhost:8888`), una base local o 
 | 12 | ⚠ Desde el vencimiento, el deudor paga | Orden del nominal `COMPLETED`; acreditación en el CVU del inversor; `collected` confirmado |
 | 13 | Cierre: conciliación con `GET /factoring-admin/invoices` contra los movimientos de 21 Millions; volver a `FACTORING_PAYMENTS_MODE=disabled` hasta la siguiente prueba | Sin diferencias; sin revisiones abiertas |
 
-Apagado de emergencia: `FACTORING_PAYMENTS_MODE=disabled` frena tomas y pagos nuevos (las órdenes ya pedidas se siguen consultando); `FACTORING_NFT_ENABLED=false` frena la cadena y deja los eventos en cola; revocar `REGISTRAR_ROLE` y `CESSION_ROLE` desde la dirección admin si la clave del registro se compromete.
+Apagado de emergencia: `FACTORING_PAYMENTS_MODE=disabled` frena tomas y pagos nuevos (las órdenes ya pedidas se siguen consultando); `FACTORING_NFT_ENABLED=false` frena la cadena y deja los eventos en cola; revocar `REGISTRAR_ROLE` y `CESSION_ROLE` desde la wallet admin si la wallet del operador se compromete, y rotar `PRIVY_APP_SECRET` si se filtra.
 
 ## 12. Riesgos y esfuerzo
 
@@ -1415,7 +1429,7 @@ Apagado de emergencia: `FACTORING_PAYMENTS_MODE=disabled` frena tomas y pagos nu
 | Montos debajo del mínimo de 21 Millions | Consulta de `/limits` antes de mover dinero (D-09) y nominal elegido en el paso 4 del guion |
 | Límites diarios de 21 Millions | Mismo control; 422 `daily_limit_exceeded` antes de mover nada |
 | Credencial de 21 Millions filtrada o vencida (90 días) | Solo server-side, nombre con `SECRET`, nunca en logs; rotación en el runbook; 401 abre revisión `provider_configuration` |
-| Clave del registro filtrada | EOA dedicada con poco saldo, sin rol admin; revocación desde la dirección fría |
+| `PRIVY_APP_SECRET` filtrado (firma con las wallets del registro) | Operador con poco saldo y sin rol admin; el contrato no guarda fondos; rotar el secreto en Privy. Con el mismo secreto también se firma como admin: riesgo aceptado por el usuario, sin policies |
 | Datos personales en la cadena | Lista cerrada de argumentos (T7), sal en el hash de la factura, contrato sin campos de texto |
 | Montos públicos en Arc y wallets vinculables | Riesgo aceptado en las decisiones; se informa en la confirmación de envío y de toma |
 | Evento on-chain revertido o nonce consumido | Revisión manual; `resign` solo si el nonce ya no puede aterrizar; el dinero no espera |

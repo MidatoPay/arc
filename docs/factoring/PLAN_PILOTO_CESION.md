@@ -134,7 +134,7 @@ Diagramas de secuencia y de estados: `DECISIONES_MOCK_CESION.md`, sección 3.
 ### Task 16: Worker del registro on-chain
 
 - **Objetivo:** escribir en el contrato la emisión, los eventos y la cesión.
-- **Guía:** clave `FACTORING_REGISTRY_SECRET_KEY`, separada de la tesorería. Patrón de `settlePayout`. Verificación de los logs del receipt. Flag `FACTORING_NFT_ENABLED`.
+- **Guía:** firma una wallet de servidor de Privy (`FACTORING_REGISTRY_WALLET_ID`), separada de la tesorería; Privy solo firma y el servidor difunde. Patrón de `settlePayout`. Verificación de los logs del receipt. Flag `FACTORING_NFT_ENABLED`.
 - **Tests:** con RPC simulado: reenvío idéntico, nonce consumido y revisión manual.
 - **Demo:** los tests.
 

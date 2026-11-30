@@ -57,7 +57,9 @@ test('invalid configuration fails closed with the variable name and never the va
     [{ ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'production', TWENTYONE_SECRET_KEY: SECRET }, 'invalid_factoring_max_nominal_cents'],
     // NFT with live staging (D-16)
     [{ ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'staging', TWENTYONE_SECRET_KEY: 'nx_test_abc', FACTORING_MAX_NOMINAL_CENTS: '1000000', FACTORING_NFT_ENABLED: 'true' }, 'invalid_factoring_nft_enabled'],
-    [{ ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'production', TWENTYONE_SECRET_KEY: SECRET, FACTORING_MAX_NOMINAL_CENTS: '1000000', FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: '0x' + '1'.repeat(40), FACTORING_REGISTRY_SECRET_KEY: 'short' }, 'invalid_factoring_registry_secret_key'],
+    [{ ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'production', TWENTYONE_SECRET_KEY: SECRET, FACTORING_MAX_NOMINAL_CENTS: '1000000', FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: '0x' + '1'.repeat(40) }, 'invalid_factoring_registry_wallet_id'],
+    [{ ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'production', TWENTYONE_SECRET_KEY: SECRET, FACTORING_MAX_NOMINAL_CENTS: '1000000', FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: '0x' + '1'.repeat(40), FACTORING_REGISTRY_WALLET_ID: 'wallet id with spaces', FACTORING_REGISTRY_OPERATOR: '0x' + '2'.repeat(40) }, 'invalid_factoring_registry_wallet_id'],
+    [{ ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'production', TWENTYONE_SECRET_KEY: SECRET, FACTORING_MAX_NOMINAL_CENTS: '1000000', FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: '0x' + '1'.repeat(40), FACTORING_REGISTRY_WALLET_ID: 'id2tptkqrxd39qo9j423etij', FACTORING_REGISTRY_OPERATOR: '0x123' }, 'invalid_factoring_registry_operator'],
     [{ ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'mainnet', TWENTYONE_SECRET_KEY: SECRET, FACTORING_MAX_NOMINAL_CENTS: '1' }, 'invalid_factoring_twentyone_environment'],
   ];
   for (const [env, expected] of cases) {
@@ -71,7 +73,7 @@ test('invalid configuration fails closed with the variable name and never the va
 test('a valid live production configuration never exposes the credential', () => {
   const env = { ...base, FACTORING_PAYMENTS_MODE: 'live', TWENTYONE_ENVIRONMENT: 'production', TWENTYONE_SECRET_KEY: SECRET,
     FACTORING_MAX_NOMINAL_CENTS: '1000000', FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: '0x' + 'a'.repeat(40),
-    FACTORING_REGISTRY_SECRET_KEY: '0x' + 'b'.repeat(64) };
+    FACTORING_REGISTRY_WALLET_ID: 'id2tptkqrxd39qo9j423etij', FACTORING_REGISTRY_OPERATOR: '0x' + 'b'.repeat(40) };
   const settings = factoringSettings(env);
   assert.equal(settings.twentyOneEnvironment, 'production');
   assert.equal(settings.nftEnabled, true);
@@ -80,7 +82,7 @@ test('a valid live production configuration never exposes the credential', () =>
   assert.equal(environment.base, 'https://api.21millions.com/v1/partner');
   for (const value of [settings, environment]) {
     const text = JSON.stringify(value, (key, v) => typeof v === 'bigint' ? String(v) : v);
-    assert.ok(!text.includes(SECRET) && !text.includes('b'.repeat(64)));
+    assert.ok(!text.includes(SECRET));
   }
   assert.equal(twentyOneEnvironment({ ...env, TWENTYONE_SECRET_KEY: 'nx_test_x' }).ready, false);
 });
@@ -101,12 +103,15 @@ test('the env examples document every factoring variable and netlify.toml omits 
   const names = ['FACTORING_ENABLED', 'FACTORING_ALLOWED_USER_IDS', 'FACTORING_ADMIN_USER_IDS', 'FACTORING_PAYMENTS_MODE',
     'FACTORING_RATE_BPS', 'FACTORING_FEE_BPS', 'FACTORING_ACCEPTANCE_DAYS', 'FACTORING_OFFER_HOURS', 'FACTORING_MAX_NOMINAL_CENTS',
     'FACTORING_FEE_CVU', 'FACTORING_FRAMEWORK_SHA256', 'TWENTYONE_ENVIRONMENT', 'TWENTYONE_SECRET_KEY', 'TWENTYONE_WEBHOOK_SECRET',
-    'FACTORING_NFT_ENABLED', 'FACTORING_REGISTRY_ADDRESS', 'FACTORING_REGISTRY_SECRET_KEY', 'FACTORING_ARCA_CHECK'];
+    'FACTORING_NFT_ENABLED', 'FACTORING_REGISTRY_ADDRESS', 'FACTORING_REGISTRY_WALLET_ID', 'FACTORING_REGISTRY_OPERATOR',
+    'FACTORING_REGISTRY_ADMIN_WALLET_ID', 'FACTORING_REGISTRY_ADMIN', 'FACTORING_ARCA_CHECK'];
   for (const file of ['.env.example', '.env.production.example']) {
     const text = readFileSync(file, 'utf8');
     for (const name of names) assert.match(text, new RegExp(`^${name}=`, 'm'), `${file}: ${name}`);
     assert.doesNotMatch(text, /^VITE_[A-Z_]*(FACTORING|TWENTYONE)/m);
     assert.match(text, /^FACTORING_NFT_ENABLED=false$/m);
+    // The registry has no EVM key of its own: Privy server wallets sign.
+    assert.doesNotMatch(text, /FACTORING_REGISTRY_SECRET_KEY/);
   }
   const omit = /SECRETS_SCAN_OMIT_KEYS = "([^"]+)"/.exec(readFileSync('netlify.toml', 'utf8'))[1].split(',');
   for (const name of ['FACTORING_ENABLED', 'FACTORING_PAYMENTS_MODE', 'TWENTYONE_ENVIRONMENT']) assert.ok(omit.includes(name), name);

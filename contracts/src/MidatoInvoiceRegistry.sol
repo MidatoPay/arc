@@ -56,8 +56,8 @@ contract MidatoInvoiceRegistry is ERC721, AccessControl {
     error InvalidEvidence();
     error InvalidRoles();
 
-    /// @param admin DEFAULT_ADMIN_ROLE (cold address, off the server). It can grant and revoke roles.
-    /// @param operator Server EOA with REGISTRAR_ROLE and CESSION_ROLE (plan D-13).
+    /// @param admin DEFAULT_ADMIN_ROLE (Privy server wallet, distinct from the operator). It can grant and revoke roles.
+    /// @param operator Privy server wallet with REGISTRAR_ROLE and CESSION_ROLE (plan D-13).
     constructor(address admin, address operator) ERC721("MidatoPay Invoice Registry", "MIDATO-INV") {
         if (admin == address(0) || operator == address(0) || admin == operator) revert InvalidRoles();
         _grantRole(DEFAULT_ADMIN_ROLE, admin);

@@ -2,31 +2,37 @@
 // the contract rules (test/factoring-arc.js). No network, no real keys, PGlite only.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { Transaction, Wallet } from 'ethers';
+import { Transaction, Wallet, getAddress } from 'ethers';
 import { createFactoringDb } from './factoring-db.js';
 import { seedParties, fakeClock, pilotEnv, formInvoice, USERS, WALLETS } from './factoring-fixtures.js';
 import { fakeAuthenticate, fakeGetUser, caller } from './factoring-http.js';
 import { createFakeArc, REGISTRY_ADDRESS } from './factoring-arc.js';
+import { APP_SECRET, WALLET_ID, fakePrivy } from './factoring-privy.js';
 import { createInvoicesHandler } from '../netlify/functions/invoices.js';
 import { createInvoiceOffersHandler } from '../netlify/functions/invoice-offers.js';
 import { runFactoringWorker } from '../netlify/functions/lib/factoringWorker.js';
 import { factoringSettings } from '../netlify/functions/lib/factoringConfig.js';
 import { createSimulatedTwentyOne } from '../netlify/functions/lib/twentyOneMillions.js';
 import { REGISTRY, STATUS, REGISTRY_GAS_RESERVE_WEI, encodeChainEvent, verifyRegistryReceipt, registrySettings, registrySigner,
-  runChainPhase, settleChainEvent } from '../netlify/functions/lib/factoringRegistry.js';
+  registryWallet, runChainPhase, settleChainEvent } from '../netlify/functions/lib/factoringRegistry.js';
 import { resolveReview } from '../netlify/functions/lib/factoringAdmin.js';
 import { invoiceTokenId } from '../netlify/functions/lib/factoringHashes.js';
 
 const H = n => '0x' + String(n).repeat(64).slice(0, 64);
 
-async function pilot(t, { balanceWei } = {}) {
+// The Privy server wallet API faked over a local key; the signer under test is the real one.
+const privySigner = (key, options = {}) => {
+  const privy = fakePrivy(options.signWith || key, { walletAddress: key.address, ...options });
+  return { privy, signer: registrySigner({ FACTORING_REGISTRY_WALLET_ID: WALLET_ID, FACTORING_REGISTRY_OPERATOR: key.address }, privy) };
+};
+
+async function pilot(t, { balanceWei, signer = Wallet.createRandom() } = {}) {
   const { db, close } = await createFactoringDb();
   t.after(close);
   const parties = await seedParties(db);
   const now = fakeClock('2026-11-25T15:00:00Z');
   const env = pilotEnv();
   const client = createSimulatedTwentyOne();
-  const signer = Wallet.createRandom();
   const arc = createFakeArc({ operator: signer.address, balanceWei });
   // D-16 only allows the NFT with live production payments; the chain phase is exercised here with
   // the simulated provider by enabling it in the settings object directly.
@@ -320,13 +326,87 @@ test('every queued kind encodes to the registry function the contract expects', 
   assert.equal(verifyRegistryReceipt({ logs: [] }, { kind: 'collected', args: { ...status, evidenceHash: H(6) } }, REGISTRY_ADDRESS), false);
 });
 
-test('registry settings and signer validate the configuration without exposing the key', () => {
+test('registry settings take the operator Privy wallet ID and address, never a key', () => {
   assert.deepEqual(registrySettings({}), { enabled: false, address: null });
-  assert.throws(() => registrySettings({ FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: 'bad' }), /registry_address/);
-  const key = Wallet.createRandom().privateKey;
-  assert.throws(() => registrySettings({ FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: REGISTRY_ADDRESS }), /registry_secret_key/);
-  const ok = registrySettings({ FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: REGISTRY_ADDRESS, FACTORING_REGISTRY_SECRET_KEY: key });
-  assert.ok(!JSON.stringify(ok).includes(key.slice(2)));
-  assert.equal(registrySigner({ FACTORING_REGISTRY_SECRET_KEY: key }).privateKey, key);
-  assert.throws(() => registrySigner({ FACTORING_REGISTRY_SECRET_KEY: 'nope' }), /registry_secret_key/);
+  const on = { FACTORING_NFT_ENABLED: 'true', FACTORING_REGISTRY_ADDRESS: REGISTRY_ADDRESS };
+  assert.throws(() => registrySettings({ ...on, FACTORING_REGISTRY_ADDRESS: 'bad' }), /registry_address/);
+  assert.throws(() => registrySettings(on), /invalid_factoring_registry_wallet_id/);
+  assert.throws(() => registrySettings({ ...on, FACTORING_REGISTRY_WALLET_ID: 'no spaces allowed' }), /invalid_factoring_registry_wallet_id/);
+  assert.throws(() => registrySettings({ ...on, FACTORING_REGISTRY_WALLET_ID: WALLET_ID, FACTORING_REGISTRY_OPERATOR: '0x12' }),
+    /invalid_factoring_registry_operator/);
+  const operator = Wallet.createRandom().address.toLowerCase();
+  assert.deepEqual(registrySettings({ ...on, FACTORING_REGISTRY_WALLET_ID: WALLET_ID, FACTORING_REGISTRY_OPERATOR: operator }),
+    { enabled: true, address: REGISTRY_ADDRESS });
+  assert.deepEqual(registryWallet({ FACTORING_REGISTRY_WALLET_ID: WALLET_ID, FACTORING_REGISTRY_OPERATOR: operator }),
+    { walletId: WALLET_ID, address: getAddress(operator) });
+});
+
+test('the Privy server wallet signs every registry write; this side broadcasts the bytes it verified', async t => {
+  const key = Wallet.createRandom();
+  const { privy, signer } = privySigner(key);
+  const p = await pilot(t, { signer });
+  const id = await p.issue();
+  await p.accept(id);
+  const run = await p.chain();
+  assert.equal(run.confirmed, 3);
+  const all = await p.events(id);
+  assert.deepEqual(all.map(e => e.status), ['confirmed', 'confirmed', 'confirmed']);
+  for (const event of all) assert.equal(Transaction.from(event.signed_tx).from, key.address);
+  // The wallet is checked once; each signature names the wallet and asks for Arc, EIP-1559, no value.
+  assert.deepEqual(privy.calls.filter(([name]) => name === 'getWallet'), [['getWallet', { id: WALLET_ID }]]);
+  const signs = privy.calls.filter(([name]) => name === 'signTransaction').map(([, input]) => input);
+  assert.equal(signs.length, 3);
+  for (const input of signs) {
+    assert.equal(input.walletId, WALLET_ID);
+    assert.equal(input.transaction.chainId, 5042);
+    assert.equal(input.transaction.type, 2);
+    assert.equal(input.transaction.to.toLowerCase(), REGISTRY_ADDRESS);
+    assert.equal(input.transaction.value, undefined);
+    assert.ok(BigInt(input.transaction.maxFeePerGas) >= 20_000_000_000n);
+  }
+  assert.deepEqual(signs.map(s => s.transaction.nonce), [0, 1, 2]);
+  assert.deepEqual(p.arc.state.broadcasts, all.map(e => e.signed_tx), 'Privy only signs; every broadcast is ours');
+});
+
+test('a Privy signature that does not match the requested transaction goes to review without saving or broadcasting', async t => {
+  const cases = [
+    ['other calldata', { tamper: tx => { tx.data = '0x'; return tx; } }],
+    ['other nonce', { tamper: tx => { tx.nonce += 7; return tx; } }],
+    ['other chain', { tamper: tx => { tx.chainId = 1n; return tx; } }],
+    ['other signer', { signWith: Wallet.createRandom() }],
+  ];
+  for (const [name, options] of cases) {
+    await t.test(name, async st => {
+      const key = Wallet.createRandom();
+      const { signer } = privySigner(key, options);
+      const p = await pilot(st, { signer });
+      const id = await p.issue();
+      await p.chain();
+      const [event] = await p.events(id);
+      assert.deepEqual([event.status, event.last_error, event.nonce, event.signed_tx], ['manual_review', 'chain_signer_mismatch', null, null]);
+      assert.equal((await p.reviews(id))[0].reason, 'chain_signer_mismatch');
+      assert.equal(p.arc.state.broadcasts.length, 0);
+    });
+  }
+});
+
+test('a wallet ID of another address or an unavailable Privy signs nothing and leaks no secret', async t => {
+  const key = Wallet.createRandom();
+  const wrong = privySigner(key, { walletAddress: Wallet.createRandom().address });
+  const p = await pilot(t, { signer: wrong.signer });
+  const id = await p.issue();
+  const run = await p.chain();
+  assert.equal(run.errors, 1);
+  let [event] = await p.events(id);
+  assert.deepEqual([event.status, event.last_error, event.nonce], ['pending', 'invalid_factoring_registry_operator', null]);
+  assert.ok(!wrong.privy.calls.some(([name]) => name === 'signTransaction'), 'nothing is signed with an unverified wallet');
+
+  const down = privySigner(key, { fail: true });
+  await p.db.query(`UPDATE factoring_chain_events SET next_attempt_at=$1 WHERE invoice_id=$2`, [new Date(p.now()).toISOString(), id]);
+  await runChainPhase(p.db, { ...p.chainOpts, signer: down.signer });
+  [event] = await p.events(id);
+  assert.deepEqual([event.status, event.last_error, event.nonce], ['pending', 'registry_signer_unavailable', null]);
+  assert.equal(p.arc.state.broadcasts.length, 0);
+  assert.ok(!JSON.stringify(p.logs).includes(APP_SECRET));
+  assert.ok(!JSON.stringify(await p.events(id)).includes(APP_SECRET));
 });

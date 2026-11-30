@@ -1,7 +1,8 @@
-import { Interface, Transaction, Wallet } from 'ethers';
+import { Interface, Transaction, getAddress, toBeHex } from 'ethers';
 import { NETWORK } from '../../../src/network.js';
 import { feeFields, gasLimitWithMargin, sameAddress } from '../../../src/arc.js';
 import { PaymentError } from './paymentCore.js';
+import { getPaymentPrivy } from './paymentRuntime.js';
 import { ArcRpcRejected, alreadySubmitted, assertArcNetwork, createArcRpc } from './arcRpc.js';
 import { chainArgs } from './factoringHashes.js';
 import { openReview } from './factoringOrders.js';
@@ -44,25 +45,84 @@ const ZERO = '0x0000000000000000000000000000000000000000';
 
 export const registryRpc = createArcRpc({ unavailable: 'chain_rpc_unavailable', timeout: 'chain_rpc_timeout', rejected: 'chain_rpc_rejected' });
 
-/** NFT switch and registry address; the key itself never leaves registrySigner. */
+const WALLET_ID = /^[A-Za-z0-9_-]{8,64}$/;
+const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
+
+/** Operator Privy server wallet (REGISTRAR_ROLE + CESSION_ROLE): public ID and address only. */
+export function registryWallet(env = process.env) {
+  const walletId = env.FACTORING_REGISTRY_WALLET_ID?.trim() || '';
+  const address = env.FACTORING_REGISTRY_OPERATOR?.trim() || '';
+  if (!WALLET_ID.test(walletId)) throw new PaymentError('invalid_factoring_registry_wallet_id', 503);
+  if (!ADDRESS.test(address)) throw new PaymentError('invalid_factoring_registry_operator', 503);
+  return Object.freeze({ walletId, address: getAddress(address) });
+}
+
+/** NFT switch and registry address. The registry has no key of its own: Privy signs. */
 export function registrySettings(env = process.env) {
   const enabled = (env.FACTORING_NFT_ENABLED?.trim() || 'false') === 'true';
   if (!enabled) return Object.freeze({ enabled: false, address: null });
   const address = env.FACTORING_REGISTRY_ADDRESS?.trim() || '';
-  if (!/^0x[0-9a-fA-F]{40}$/.test(address)) throw new PaymentError('invalid_factoring_registry_address', 503);
-  if (!/^0x[0-9a-fA-F]{64}$/.test(env.FACTORING_REGISTRY_SECRET_KEY?.trim() || '')) throw new PaymentError('invalid_factoring_registry_secret_key', 503);
+  if (!ADDRESS.test(address)) throw new PaymentError('invalid_factoring_registry_address', 503);
+  registryWallet(env);
   return Object.freeze({ enabled: true, address });
 }
 
-let cachedSigner = null, cachedSecret = null;
-/** Server signer of the registry (FACTORING_REGISTRY_SECRET_KEY), separate from the treasury key. */
-export function registrySigner(env = process.env) {
-  const secret = env.FACTORING_REGISTRY_SECRET_KEY?.trim() || '';
-  if (!/^0x[0-9a-fA-F]{64}$/.test(secret)) throw new PaymentError('invalid_factoring_registry_secret_key', 503);
-  if (cachedSecret !== secret) {
-    try { cachedSigner = new Wallet(secret); } catch { throw new PaymentError('invalid_factoring_registry_secret_key', 503); }
-    cachedSecret = secret;
-  }
+/** Privy returned bytes other than the exact transaction asked for, signed by the operator. */
+export class RegistrySignerMismatch extends PaymentError {
+  constructor() { super('chain_signer_mismatch', 502); }
+}
+
+/** Privy transaction fields for an ethers EIP-1559 transaction (quantities as hex). */
+function privyTransaction(tx) {
+  // A contract creation (the registry deploy) has no `to`.
+  return { ...(tx.to ? { to: tx.to } : {}), nonce: tx.nonce, chainId: Number(tx.chainId), data: tx.data, type: 2,
+    ...(tx.value ? { value: toBeHex(tx.value) } : {}), gasLimit: toBeHex(tx.gasLimit),
+    maxFeePerGas: toBeHex(tx.maxFeePerGas), maxPriorityFeePerGas: toBeHex(tx.maxPriorityFeePerGas) };
+}
+
+/**
+ * Signer backed by a Privy server wallet. It only signs: broadcasting stays here so the
+ * nonce, persist-before-broadcast and identical-rebroadcast rules hold. The signed bytes
+ * are accepted only if they carry exactly the requested transaction, from the expected
+ * address, on the expected chain. The app secret stays inside the Privy client.
+ */
+export function privyRegistrySigner({ walletId, address, privy, network = NETWORK }) {
+  if (!WALLET_ID.test(walletId || '')) throw new PaymentError('invalid_factoring_registry_wallet_id', 503);
+  if (!ADDRESS.test(address || '')) throw new PaymentError('invalid_factoring_registry_operator', 503);
+  const client = () => privy || getPaymentPrivy();
+  let checked = false;
+  // The wallet ID must belong to the configured address before anything is signed with it.
+  const checkWallet = async () => {
+    if (checked) return;
+    let wallet;
+    try { wallet = await client().walletApi.getWallet({ id: walletId }); }
+    catch { throw new PaymentError('registry_signer_unavailable', 503); }
+    if (wallet?.chainType !== 'ethereum' || !sameAddress(wallet?.address, address)) throw new PaymentError('invalid_factoring_registry_operator', 503);
+    checked = true;
+  };
+  return Object.freeze({
+    address: getAddress(address),
+    async signTransaction(tx) {
+      await checkWallet();
+      let response;
+      try { response = await client().walletApi.ethereum.signTransaction({ walletId, transaction: privyTransaction(tx) }); }
+      catch { throw new PaymentError('registry_signer_unavailable', 503); }
+      let signed;
+      try { signed = Transaction.from(response?.signedTransaction); } catch { throw new RegistrySignerMismatch(); }
+      if (!signed.signature || signed.unsignedSerialized !== tx.unsignedSerialized || !sameAddress(signed.from, address) ||
+        signed.chainId !== BigInt(network.chainId)) throw new RegistrySignerMismatch();
+      return signed.serialized;
+    },
+  });
+}
+
+let cachedSigner = null, cachedKey = null;
+/** Server signer of the registry: the operator Privy server wallet, separate from the treasury key. */
+export function registrySigner(env = process.env, privy) {
+  const { walletId, address } = registryWallet(env);
+  const key = `${walletId}:${address}`;
+  if (privy) return privyRegistrySigner({ walletId, address, privy });
+  if (cachedKey !== key) { cachedSigner = privyRegistrySigner({ walletId, address }); cachedKey = key; }
   return cachedSigner;
 }
 
@@ -176,7 +236,13 @@ export async function settleChainEvent(db, event, adapters = {}) {
         (adapters.nextNonce || nextRegistryNonce)(db, signer.address, network.network, rpc)]);
       const tx = Transaction.from({ type: 2, chainId: network.chainId, to: registryAddress, data, value: 0n,
         nonce: Number(nonce), gasLimit: gasLimitWithMargin(estimate), ...feeFields({ gasPrice, network }) });
-      const signedTx = await signer.signTransaction(tx);
+      let signedTx;
+      try { signedTx = await signer.signTransaction(tx); }
+      catch (error) {
+        // The signer returned other bytes than the transaction asked for: nothing is saved or sent.
+        if (error instanceof RegistrySignerMismatch) return { review: 'chain_signer_mismatch' };
+        throw error;
+      }
       const fields = { signer_address: signer.address, registry_address: registryAddress, nonce: String(nonce),
         signed_tx: signedTx, tx_hash: Transaction.from(signedTx).hash };
       await save(fields);

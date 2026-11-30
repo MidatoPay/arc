@@ -16,7 +16,7 @@
 - Finality is deterministic: a successful receipt is final. A reverted receipt or a nonce consumed by another transaction requires manual review.
 - Treasury nonces are assigned under a database lock.
 - Verify outcomes from the receipt (USDC `Transfer` log: from, to, amount), not from the request.
-- Registry writes are signed only by `FACTORING_REGISTRY_SECRET_KEY` (server-side, separate from the treasury key) and follow the same rules: EIP-1559 at or above the 20 gwei floor, nonce assigned under a database lock, signed transaction persisted before broadcasting, identical rebroadcasts only, manual review for reverted receipts or consumed nonces, and outcomes verified from the registry logs of the receipt.
+- Registry writes are signed by a Privy server wallet (`FACTORING_REGISTRY_WALLET_ID`), separate from the treasury key, through the Privy API with the app credentials, and follow the same rules: EIP-1559 at or above the 20 gwei floor, nonce assigned under a database lock, signed transaction persisted before broadcasting, identical rebroadcasts only, manual review for reverted receipts or consumed nonces, and outcomes verified from the registry logs of the receipt.
 - On-chain data is the minimum: the payment and the `MIDATO|v1|…` memo, or the registry's hashes, statuses, dates and amounts. CUIT, names, CVU and document contents stay in Postgres.
 
 ## Product

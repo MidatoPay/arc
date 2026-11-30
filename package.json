@@ -17,6 +17,9 @@
     "db:check:payments": "node --env-file=.env scripts/check-payments-database.js",
     "db:migrate:payments": "node --env-file=.env scripts/migrate-payments.js",
     "factoring:parties": "node --env-file=.env scripts/factoring-parties.js",
+    "factoring:registry-wallets": "node --env-file=.env scripts/factoring-registry-wallets.js",
+    "factoring:registry-deploy": "node --env-file=.env scripts/factoring-registry-deploy.js",
+    "contracts:build": "cd contracts && forge build",
     "contracts:test": "cd contracts && forge test"
   },
   "dependencies": {

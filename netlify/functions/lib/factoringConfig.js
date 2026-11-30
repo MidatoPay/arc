@@ -72,7 +72,9 @@ export function factoringSettings(env = process.env) {
     if (paymentsMode !== 'live' || twentyOne.environment !== 'production') throw invalid('nft_enabled');
     registryAddress = env.FACTORING_REGISTRY_ADDRESS?.trim() || '';
     if (!/^0x[0-9a-fA-F]{40}$/.test(registryAddress)) throw invalid('registry_address');
-    if (!/^0x[0-9a-fA-F]{64}$/.test(env.FACTORING_REGISTRY_SECRET_KEY?.trim() || '')) throw invalid('registry_secret_key');
+    // Writes are signed by the operator Privy server wallet: its public ID and address, no key.
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(env.FACTORING_REGISTRY_WALLET_ID?.trim() || '')) throw invalid('registry_wallet_id');
+    if (!/^0x[0-9a-fA-F]{40}$/.test(env.FACTORING_REGISTRY_OPERATOR?.trim() || '')) throw invalid('registry_operator');
   }
   return Object.freeze({
     enabled: env.FACTORING_ENABLED === 'true',
