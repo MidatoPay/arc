@@ -5,11 +5,15 @@ import { completeTake, reopenAfterNetFailure } from './factoringTakes.js';
 import { INVOICE_COLUMNS, TAKE_COLUMNS, inTransaction, iso, nowMs } from './factoringDb.js';
 import { loadOrder, newOrderId } from './factoringOrders.js';
 import { INVOICE_STATUSES } from './factoringStates.js';
+import { registryRpc } from './factoringRegistry.js';
 // Manual review (plan T14). Closed actions only: `retry` and `resolve` (with a
 // note). Every action leaves an audit row with actor='admin'.
 const FEE_REASONS = ['fee_failed', 'fee_retries_exhausted', 'fee_mismatch'];
 const NET_REASONS = ['net_uncertain', 'net_mismatch'];
 const PAYMENT_REASONS = ['payment_uncertain', 'payment_mismatch'];
+// On-chain registry reviews (T21). `retry` re-queues an event that has no signed transaction;
+// `resign` drops a signed transaction only when it can never land. There is no `skip`.
+const CHAIN_RETRY_REASONS = ['chain_estimate_failed', 'chain_encode_failed', 'registry_gas_low', 'registry_address_changed'];
 
 export async function listReviews(db) {
   const { rows } = await db.query(`SELECT r.id,r.invoice_id,r.reason,r.created_at,o.purpose,o.status AS order_status,o.provider_order_id,
@@ -35,7 +39,7 @@ export async function listInvoicesForReconciliation(db, status) {
 
 export function assertReviewBody(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(k => !['action', 'note'].includes(k)) ||
-      !['retry', 'resolve'].includes(body.action)) throw new PaymentError('invalid_body', 400);
+      !['retry', 'resolve', 'resign'].includes(body.action)) throw new PaymentError('invalid_body', 400);
   const note = body.note === undefined ? null : body.note;
   if (note !== null && (typeof note !== 'string' || note.trim().length < 10 || note.trim().length > 500 || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(note)))
     throw new PaymentError('invalid_note', 400);
@@ -53,7 +57,29 @@ async function liveOrders(tx, takeId) {
     ORDER BY created_at DESC,id`, [takeId])).rows;
 }
 
-export async function resolveReview(db, adminId, reviewId, body, { now, settings }) {
+/**
+ * Chain review actions. `resign` is accepted only when the saved nonce was consumed by
+ * another transaction and the saved hash has no receipt: that transaction can never land,
+ * so the event goes back to the queue and the worker signs it again with a new nonce.
+ */
+async function chainReviewAction(tx, review, action, { rpc, at }) {
+  const event = (await tx.query(`SELECT id,status,tx_hash,nonce::text AS nonce,signer_address FROM factoring_chain_events
+    WHERE id=$1 FOR UPDATE`, [review.chain_event_id])).rows[0];
+  if (!event || event.status !== 'manual_review') throw new PaymentError('invalid_review_action', 409);
+  if (action === 'retry') {
+    if (event.tx_hash || !CHAIN_RETRY_REASONS.includes(review.reason)) throw new PaymentError('invalid_review_action', 409);
+  } else {
+    if (review.reason !== 'chain_nonce_consumed' || !event.tx_hash) throw new PaymentError('invalid_review_action', 409);
+    if (await rpc('eth_getTransactionReceipt', [event.tx_hash])) throw new PaymentError('chain_receipt_exists', 409);
+    const used = BigInt(await rpc('eth_getTransactionCount', [event.signer_address, 'latest']));
+    if (used <= BigInt(event.nonce)) throw new PaymentError('chain_nonce_not_consumed', 409);
+  }
+  await tx.query(`UPDATE factoring_chain_events SET status='pending',nonce=NULL,signed_tx=NULL,tx_hash=NULL,signer_address=NULL,
+    last_error=NULL,next_attempt_at=$2 WHERE id=$1`, [event.id, at]);
+  return event;
+}
+
+export async function resolveReview(db, adminId, reviewId, body, { now, settings, rpc = registryRpc }) {
   const { action, note } = assertReviewBody(body);
   return inTransaction(db, async tx => {
     const peek = (await tx.query('SELECT invoice_id FROM factoring_reviews WHERE id=$1', [reviewId])).rows[0];
@@ -65,7 +91,13 @@ export async function resolveReview(db, adminId, reviewId, body, { now, settings
     const take = review.take_id ? (await tx.query(`SELECT ${TAKE_COLUMNS} FROM invoice_takes t WHERE t.id=$1 FOR UPDATE`, [review.take_id])).rows[0] : null;
     const at = iso(nowMs(now));
     const invalid = () => { throw new PaymentError('invalid_review_action', 409); };
-    if (action === 'retry') {
+    if (action === 'resign' && !review.chain_event_id) invalid();
+    if (review.chain_event_id && action !== 'resolve') {
+      const event = await chainReviewAction(tx, review, action, { rpc, at });
+      // The audit keeps the dropped hash and nonce (no personal data) for reconciliation.
+      await auditAdmin(tx, invoice, adminId, action === 'resign'
+        ? `review_resign:${review.reason}:nonce=${event.nonce}:tx=${event.tx_hash}` : `review_retry:${review.reason}`, now);
+    } else if (action === 'retry') {
       if (!order) invalid();
       if (order.status === 'failed' && order.purpose === 'fee_to_midatopay') {
         // A definitive fee failure: a new order with a new key (the old key is tied to the failed order).
@@ -106,7 +138,7 @@ export async function resolveReview(db, adminId, reviewId, body, { now, settings
       await auditAdmin(tx, invoice, adminId, `review_resolve:${review.reason}`, now);
     }
     const resolved = (await tx.query(`UPDATE factoring_reviews SET resolved_at=$2,resolved_by=$3,resolution=$4,note=$5 WHERE id=$1
-      RETURNING id,invoice_id,reason,resolution,resolved_at,note`, [reviewId, at, adminId, action === 'retry' ? 'retried' : 'resolved', note])).rows[0];
+      RETURNING id,invoice_id,reason,resolution,resolved_at,note`, [reviewId, at, adminId, action === 'resolve' ? 'resolved' : 'retried', note])).rows[0];
     return { review: { id: resolved.id, invoiceId: resolved.invoice_id, reason: resolved.reason, resolution: resolved.resolution,
       resolvedAt: new Date(resolved.resolved_at).toISOString(), note: resolved.note }, invoice: { id: invoice.id, status: invoice.status } };
   });

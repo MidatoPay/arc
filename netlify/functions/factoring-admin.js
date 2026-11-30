@@ -24,7 +24,8 @@ export function createFactoringAdminHandler(adapters = {}) {
       if (invoices) return json(200, { invoices: await listInvoicesForReconciliation(db, event.queryStringParameters?.status || null) });
       if (reviews && !reviewId) return json(200, { reviews: await listReviews(db) });
       const settings = adapters.settings || factoringSettings(env);
-      return json(200, await resolveReview(db, userId, reviewId.toLowerCase(), parseBody(event), { now: adapters.now || Date.now, settings }));
+      return json(200, await resolveReview(db, userId, reviewId.toLowerCase(), parseBody(event),
+        { now: adapters.now || Date.now, settings, rpc: adapters.rpc }));
     } catch (error) { return errorResponse(error); }
   };
 }

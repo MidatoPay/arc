@@ -4,6 +4,7 @@ import { applyTacitAcceptances, expireOffers, markDefaults } from './factoringSe
 import { processTake } from './factoringTakes.js';
 import { processPayment } from './factoringPayments.js';
 import { iso, nowMs, withSessionLock } from './factoringDb.js';
+import { runChainPhase } from './factoringRegistry.js';
 // Scheduled factoring worker (plan T13): time-driven transitions and order
 // tracking, outside the browser. Money goes before the chain; one failing row
 // never stops the others; at most 100 calls to 21 Millions per run (its limit
@@ -15,14 +16,15 @@ export function factoringActive(env = process.env) {
   return env.FACTORING_ENABLED === 'true' || Boolean((env.FACTORING_ALLOWED_USER_IDS || '').split(/[\s,]+/).filter(Boolean).length);
 }
 
-export async function runFactoringWorker({ budgetMs = 550000, now = Date.now, db, settings, client, env = process.env, log = console.error } = {}) {
+export async function runFactoringWorker({ budgetMs = 550000, now = Date.now, db, settings, client, env = process.env, log = console.error,
+  rpc, signer, wait } = {}) {
   if (!factoringActive(env)) return { skipped: 'factoring_disabled' };
   let config = settings;
   try { config ||= factoringSettings(env); }
   catch (error) { log('factoring_worker_failed', { code: error.code || 'invalid_configuration' }); return { skipped: 'invalid_configuration' }; }
   const pool = db || getPaymentDb();
   const deadline = Date.now() + budgetMs;
-  const summary = { tacit: 0, expired: 0, takes: 0, payments: 0, defaulted: 0, providerCalls: 0, errors: 0 };
+  const summary = { tacit: 0, expired: 0, takes: 0, payments: 0, defaulted: 0, providerCalls: 0, errors: 0, chain: null };
   const safely = async (job, fn) => {
     try { return await fn(); }
     catch (error) { summary.errors += 1; log('factoring_worker_job_failed', { job, code: error?.code || 'unclassified' }); return 0; }
@@ -49,7 +51,9 @@ export async function runFactoringWorker({ budgetMs = 550000, now = Date.now, db
       summary.providerCalls += calls; summary.payments += 1;
     }
     summary.defaulted = await safely('default', () => markDefaults(work, opts));
-    // Phase 6 (on-chain registry, T21) is out of the MVP: events stay queued as pending.
+    // Phase 6 (on-chain registry, T21), after the money: with FACTORING_NFT_ENABLED off nothing is
+    // signed and the events stay queued as pending.
+    summary.chain = await safely('chain', () => runChainPhase(work, { settings: config, env, now, rpc, signer, wait, log, deadline }));
     return summary;
   });
   return run.locked ? run.value : { skipped: 'locked' };

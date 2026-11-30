@@ -2,27 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { Interface } from 'ethers';
+import { REGISTRY } from '../netlify/functions/lib/factoringRegistry.js';
 
-// The server encodes registry calls from human-readable signatures; the committed ABI
-// (`forge inspect MidatoInvoiceRegistry abi --json`) must expose exactly the same
-// selectors and topics, or a call would revert or a log would go unrecognized.
-const SERVER_SIGNATURES = [
-  'function register(uint256 tokenId,address issuer,bytes32 invoiceHash,bytes32 frameworkHash,uint64 nominalCents,uint32 issueDate,uint32 dueDate,bool fce,bool simulated)',
-  'function setStatus(uint256 tokenId,uint8 to,uint8 detail,bytes32 evidenceHash)',
-  'function recordTaken(uint256 tokenId,bytes32 termsHash,bytes32 assignmentHash,uint16 rateBps,uint16 feeBps,uint32 termDays,uint64 discountCents,uint64 advanceCents,uint64 feeCents)',
-  'function cede(uint256 tokenId,address investor,bytes32 paymentEvidenceHash)',
-  'function collect(uint256 tokenId,bytes32 paymentEvidenceHash)',
-  'event Transfer(address indexed from,address indexed to,uint256 indexed tokenId)',
-  'event InvoiceRegistered(uint256 indexed tokenId,address indexed issuer,bytes32 invoiceHash,bytes32 frameworkHash,uint64 nominalCents,uint32 issueDate,uint32 dueDate,bool fce,bool simulated)',
-  'event InvoiceStatusChanged(uint256 indexed tokenId,uint8 from,uint8 to,uint8 detail,bytes32 evidenceHash)',
-  'event InvoiceTermsRecorded(uint256 indexed tokenId,bytes32 termsHash,bytes32 assignmentHash,uint16 rateBps,uint16 feeBps,uint32 termDays,uint64 discountCents,uint64 advanceCents,uint64 feeCents)',
-  'event InvoiceCeded(uint256 indexed tokenId,address indexed from,address indexed to,bytes32 paymentEvidenceHash)',
-  'event InvoiceCollected(uint256 indexed tokenId,address indexed holder,bytes32 paymentEvidenceHash)',
-];
-
+// The server encodes registry calls with REGISTRY (lib/factoringRegistry.js); the committed ABI
+// (`forge inspect MidatoInvoiceRegistry abi --json`) must expose exactly the same selectors and
+// topics, or a call would revert or a log would go unrecognized.
 const abi = JSON.parse(await readFile(new URL('../contracts/abi/MidatoInvoiceRegistry.abi.json', import.meta.url), 'utf8'));
 const committed = new Interface(abi);
-const server = new Interface(SERVER_SIGNATURES);
+const server = REGISTRY;
 
 test('the committed registry ABI has every function and event the server uses, with the same selectors and topics', () => {
   server.forEachFunction(fn => {
