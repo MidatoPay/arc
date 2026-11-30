@@ -1,0 +1,17 @@
+# MidatoInvoiceRegistry (invoice cession pilot). Dependencies come from the repo's
+# node_modules (@openzeppelin/contracts and forge-std are exact devDependencies).
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+out = "out"
+cache_path = "cache"
+libs = ["../node_modules"]
+solc_version = "0.8.28"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+bytecode_hash = "none"
+
+[fuzz]
+runs = 512

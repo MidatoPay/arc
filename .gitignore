@@ -7,3 +7,7 @@ dist
 .netlify
 # Factoring pilot parties carry real CUITs: they live outside the repo (defense in depth).
 factoring-parties*.json
+# Foundry build output of the invoice registry (contracts/abi is committed on purpose).
+contracts/out
+contracts/cache
+contracts/broadcast

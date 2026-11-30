@@ -16,7 +16,8 @@
     "payments:check": "node --env-file=.env scripts/check-payments-config.js",
     "db:check:payments": "node --env-file=.env scripts/check-payments-database.js",
     "db:migrate:payments": "node --env-file=.env scripts/migrate-payments.js",
-    "factoring:parties": "node --env-file=.env scripts/factoring-parties.js"
+    "factoring:parties": "node --env-file=.env scripts/factoring-parties.js",
+    "contracts:test": "cd contracts && forge test"
   },
   "dependencies": {
     "@privy-io/react-auth": "^3.36.1",
@@ -33,7 +34,9 @@
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.5.9",
+    "@openzeppelin/contracts": "5.6.1",
     "@vitejs/plugin-react": "^6.0.5",
+    "forge-std": "github:foundry-rs/forge-std#v1.17.0",
     "netlify-cli": "^27.1.0",
     "react-test-renderer": "18.3.1",
     "vite": "^8.2.0"

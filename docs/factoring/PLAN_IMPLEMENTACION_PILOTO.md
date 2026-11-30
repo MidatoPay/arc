@@ -1129,8 +1129,9 @@ contract MidatoInvoiceRegistry is ERC721, AccessControl {
         uint64 nominalCents, uint32 issueDate, uint32 dueDate, bool fce, bool simulated);
     event InvoiceStatusChanged(uint256 indexed tokenId, Status from, Status to, uint8 detail, bytes32 evidenceHash);
     event InvoiceTermsRecorded(uint256 indexed tokenId, bytes32 termsHash, bytes32 assignmentHash, uint16 rateBps,
-        uint16 feeBps, uint32 days, uint64 discountCents, uint64 advanceCents, uint64 feeCents);
+        uint16 feeBps, uint32 termDays, uint64 discountCents, uint64 advanceCents, uint64 feeCents);
     event InvoiceCeded(uint256 indexed tokenId, address indexed from, address indexed to, bytes32 paymentEvidenceHash);
+    event InvoiceCollected(uint256 indexed tokenId, address indexed holder, bytes32 paymentEvidenceHash);
 
     error TransfersDisabled();
     error InvalidTransition(Status from, Status to);
@@ -1142,7 +1143,8 @@ contract MidatoInvoiceRegistry is ERC721, AccessControl {
         uint32 issueDate, uint32 dueDate, bool fce, bool simulated) external onlyRole(REGISTRAR_ROLE);   // mint + Sent
     function setStatus(uint256 tokenId, Status to, uint8 detail, bytes32 evidenceHash) external onlyRole(REGISTRAR_ROLE);
     function recordTaken(uint256 tokenId, bytes32 termsHash, bytes32 assignmentHash, uint16 rateBps, uint16 feeBps,
-        uint32 days, uint64 discountCents, uint64 advanceCents, uint64 feeCents) external onlyRole(REGISTRAR_ROLE); // Published → Taken
+        uint32 termDays, uint64 discountCents, uint64 advanceCents, uint64 feeCents) external onlyRole(REGISTRAR_ROLE); // Published → Taken
+        // `days` es una palabra reservada de Solidity; el parámetro se llama `termDays` (implementado en T20)
     function cede(uint256 tokenId, address investor, bytes32 paymentEvidenceHash) external onlyRole(CESSION_ROLE);
         // Taken → PaymentsConfirmed → Ceded, con _transfer(issuer, investor, tokenId)
     function collect(uint256 tokenId, bytes32 paymentEvidenceHash) external onlyRole(CESSION_ROLE);
@@ -1184,7 +1186,7 @@ El patrón de firma es el de `settlePayout` (`lib/paymentWorker.js`, líneas 20 
 
 ### 8.3 Gas estimado [P]
 
-Sin Foundry instalado no se midió. Estimación a confirmar con `forge test --gas-report` en T20:
+Medido en T20 con `forge test --gas-report` (forge 1.7.1, solc 0.8.28, optimizer 200), máximos por llamada exitosa: despliegue 2.003.819; `register` 150.922; `recordTaken` 60.440; `cede` 70.562; `collect` 40.088. `setStatus` no figura por separado en el recorte del reporte y queda en el rango estimado. La estimación original era:
 
 | Llamada | Gas estimado | Costo al piso de 20 gwei | Con `maxFeePerGas` de 40 gwei |
 |---|---|---|---|
