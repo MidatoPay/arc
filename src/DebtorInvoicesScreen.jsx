@@ -114,7 +114,8 @@ export default function DebtorInvoicesScreen({ getAccessToken, paymentsMode, onB
   const openDetail = useCallback(async id => {
     setView(current => (current.id === id && current.invoice ? current : { name: "detail", id, loading: true }));
     try {
-      const body = await factoringApi(`/invoices/${id}`, getAccessToken);
+      // as=debtor: in simulated mode the same user may also be the issuer of this invoice.
+      const body = await factoringApi(`/invoices/${id}?as=debtor`, getAccessToken);
       setView({ name: "detail", id, invoice: body.invoice, timeline: body.timeline });
     } catch (error) { setView({ name: "detail", id, error: error.code }); }
   }, [getAccessToken]);

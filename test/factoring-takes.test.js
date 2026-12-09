@@ -239,12 +239,14 @@ test('terms change with the day, and FCE, zero days, KYC, self-take and provider
     { now, settings: factoringSettings({ ...pilotEnv(), FACTORING_PAYMENTS_MODE: 'disabled' }) }), code('factoring_payments_disabled'));
   await db.query("UPDATE factoring_parties SET kyc_status='pending' WHERE user_id=$1 AND role='investor'", [USERS.investor2]);
   await assert.rejects(() => take(open.offerId, { provider: fakeProvider(), user: USERS.investor2, outlay: '1.00' }), code('investor_kyc_required'));
-  // D-07: the issuer cannot take its own invoice even with an investor role.
+  // D-07: with live payments the issuer cannot take its own invoice even with an investor role
+  // (simulated mode allows it: test/factoring-same-user.test.js).
+  const liveRules = { ...settings, paymentsMode: 'live' };
   await db.query(`INSERT INTO factoring_parties(user_id,role,cuit,legal_name,investor_type,kyc_status,tw_customer_id,cvu,terms_accepted_at)
     VALUES($1,'investor','20111111112','Emisora como inversora','persona_juridica','approved','cus_self',$2,now())`, [USERS.issuer, CVUS.issuer]);
-  await assert.rejects(() => createTake(db, USERS.issuer, open.offerId, { expectedOutlay: '1.00' }, randomUUID(), { now, settings, client: fakeProvider(), getUser: fakeGetUser }),
+  await assert.rejects(() => createTake(db, USERS.issuer, open.offerId, { expectedOutlay: '1.00' }, randomUUID(), { now, settings: liveRules, client: fakeProvider(), getUser: fakeGetUser }),
     code('self_take_not_allowed'));
-  assert.ok(!(await listOffers(db, USERS.issuer, { now, settings })).offers.some(o => o.offerId === open.offerId));
+  assert.ok(!(await listOffers(db, USERS.issuer, { now, settings: liveRules })).offers.some(o => o.offerId === open.offerId));
   assert.ok(parties.issuer);
 });
 

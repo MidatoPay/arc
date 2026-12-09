@@ -4,6 +4,7 @@ import { validateInvoiceInput, cuitHint, INVOICE_TYPES } from '../../../src/invo
 import { argentinaDate, addDays, centsToArs } from '../../../src/invoiceCession.js';
 import { PaymentError } from './paymentCore.js';
 import { requireRole } from './factoringAccess.js';
+import { sameUserRolesAllowed } from './factoringConfig.js';
 import { assertTransition, chainEventsFor, CHAIN_DETAIL } from './factoringStates.js';
 import { invoiceCommitment, invoiceTokenId, evidenceHash, chainDate } from './factoringHashes.js';
 import { INVOICE_COLUMNS, assertIdempotencyKey, inTransaction, iso, isUniqueViolation, nowMs, translate } from './factoringDb.js';
@@ -51,11 +52,12 @@ function canonicalFields(invoice) {
     nominalCents: String(invoice.nominal_cents) };
 }
 
-async function findDebtor(db, valid, issuer) {
+async function findDebtor(db, valid, issuer, settings) {
   const { rows: [debtor] } = valid.source === 'form'
     ? await db.query(`SELECT id,user_id,cuit,legal_name FROM factoring_parties WHERE id=$1 AND role='debtor' AND enabled`, [valid.debtorId])
     : await db.query(`SELECT id,user_id,cuit,legal_name FROM factoring_parties WHERE cuit=$1 AND role='debtor' AND enabled`, [valid.receiverCuit]);
-  if (!debtor || debtor.user_id === issuer.user_id || debtor.cuit === issuer.cuit) throw new PaymentError('debtor_not_listed', 422);
+  const sameUser = debtor && debtor.user_id === issuer.user_id && !sameUserRolesAllowed(settings);
+  if (!debtor || sameUser || debtor.cuit === issuer.cuit) throw new PaymentError('debtor_not_listed', 422);
   return debtor;
 }
 
@@ -65,7 +67,7 @@ export async function createInvoice(db, userId, input, idempotencyKey, { now, se
   const valid = translate(() => validateInvoiceInput(input, { todayIso }));
   const issuer = await requireRole(db, userId, 'issuer');
   if (valid.source === 'qr' && valid.issuerCuit !== issuer.cuit) throw new PaymentError('issuer_cuit_mismatch', 422);
-  const debtor = await findDebtor(db, valid, issuer);
+  const debtor = await findDebtor(db, valid, issuer, settings);
   if (settings.maxNominalCents && valid.nominalCents > settings.maxNominalCents) throw new PaymentError('nominal_above_pilot_cap', 422);
   const wanted = { source: valid.source, debtorPartyId: debtor.id, cbteTipo: valid.cbteTipo, ptoVta: valid.ptoVta,
     cbteNro: valid.cbteNro, issuedOn: valid.issuedOn, dueOn: valid.dueOn, nominalCents: String(valid.nominalCents) };
@@ -312,13 +314,19 @@ export async function listInvoices(db, userId, view, { settings }) {
   throw new PaymentError('invalid_view', 400);
 }
 
-export async function getInvoice(db, userId, invoiceId, { settings }) {
+/**
+ * `as` picks the view when the user is both issuer and debtor of the invoice (simulated mode):
+ * it never grants a view the user would not otherwise have.
+ */
+export async function getInvoice(db, userId, invoiceId, { settings, as = null }) {
   const row = (await db.query(`SELECT ${INVOICE_COLUMNS} FROM invoices i WHERE i.id=$1`, [invoiceId])).rows[0];
   if (!row) throw new PaymentError('invoice_not_found', 404);
+  const isDebtor = async () => row.status !== 'cargada' && Boolean((await db.query(`SELECT 1 FROM factoring_parties
+    WHERE id=$1 AND user_id=$2 AND role='debtor'`, [row.debtor_party_id, userId])).rows[0]);
   let view = null;
-  if (row.issuer_user_id === userId) view = 'issuer';
-  else if (row.status !== 'cargada' && (await db.query(`SELECT 1 FROM factoring_parties WHERE id=$1 AND user_id=$2 AND role='debtor'`,
-    [row.debtor_party_id, userId])).rows[0]) view = 'debtor';
+  if (as === 'debtor' && await isDebtor()) view = 'debtor';
+  else if (row.issuer_user_id === userId) view = 'issuer';
+  else if (await isDebtor()) view = 'debtor';
   if (!view) throw new PaymentError('invoice_not_found', 404);
   const [invoice] = await hydrateInvoices(db, [row], view, settings);
   const timeline = (await db.query(`SELECT to_status,created_at FROM factoring_audit WHERE invoice_id=$1 ORDER BY id`, [invoiceId])).rows
@@ -326,8 +334,9 @@ export async function getInvoice(db, userId, invoiceId, { settings }) {
   return { invoice, timeline, view };
 }
 
-export async function listDebtors(db, userId) {
-  const { rows } = await db.query(`SELECT id,legal_name,cuit FROM factoring_parties WHERE role='debtor' AND enabled AND user_id<>$1
-    ORDER BY legal_name,id`, [userId]);
+export async function listDebtors(db, userId, { settings } = {}) {
+  // With simulated payments the issuer may also be the debtor (sameUserRolesAllowed); the CUIT must still differ.
+  const { rows } = await db.query(`SELECT id,legal_name,cuit FROM factoring_parties WHERE role='debtor' AND enabled AND ($2::boolean OR user_id<>$1)
+    ORDER BY legal_name,id`, [userId, sameUserRolesAllowed(settings)]);
   return rows.map(r => ({ id: r.id, legalName: r.legal_name, cuitHint: cuitHint(r.cuit) }));
 }

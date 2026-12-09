@@ -5,6 +5,7 @@ import { AR_BANK_HOLIDAYS } from '../../../src/arBankHolidays.js';
 import { primaryArcWallet } from '../../../src/primaryWallet.js';
 import { PaymentError } from './paymentCore.js';
 import { requireRole } from './factoringAccess.js';
+import { sameUserRolesAllowed } from './factoringConfig.js';
 import { CHAIN_DETAIL } from './factoringStates.js';
 import { termsHash, evidenceHash } from './factoringHashes.js';
 import { ASSIGNMENT_TEMPLATE, renderAssignment, newAssignmentReference } from './factoringDocuments.js';
@@ -29,14 +30,14 @@ export function publicQuote(q) {
 }
 
 /** Recomputes the quote at `now` and why the investor cannot take it, if so. Never trusts the client. */
-export function evaluateOffer({ offer, invoice, investor, debtorUserId, now, holidays = AR_BANK_HOLIDAYS }) {
+export function evaluateOffer({ offer, invoice, investor, debtorUserId, now, holidays = AR_BANK_HOLIDAYS, allowSelf = false }) {
   const ms = nowMs(now), today = argentinaDate(ms);
   const days = daysBetween(today, invoice.due_on);
   let quote = null, blockedReason = null;
   if (days > 0) quote = cessionQuote({ nominalCents: BigInt(invoice.nominal_cents), days, rateBps: offer.rate_bps, feeBps: offer.fee_bps });
   if (offer.status !== 'open' || invoice.status !== 'publicada') blockedReason = offer.status === 'expired' ? 'offer_expired' : 'offer_taken';
   else if (new Date(offer.expires_at).getTime() <= ms) blockedReason = 'offer_expired';
-  else if (investor && (investor.user_id === invoice.issuer_user_id || investor.user_id === debtorUserId)) blockedReason = 'self_take_not_allowed';
+  else if (!allowSelf && investor && (investor.user_id === invoice.issuer_user_id || investor.user_id === debtorUserId)) blockedReason = 'self_take_not_allowed';
   else if (days <= 0) blockedReason = 'invoice_due_too_soon';
   else if (invoice.is_fce && investor && !FCE_INVESTOR_TYPES.includes(investor.investor_type)) blockedReason = 'fce_investor_not_allowed';
   else if (invoice.is_fce && fceTransferBlocked(today, invoice.due_on, holidays)) blockedReason = 'fce_transfer_window_closed';
@@ -105,11 +106,12 @@ export async function listOffers(db, userId, { now, settings, holidays }) {
       d.user_id AS debtor_user_id
     FROM invoice_offers o JOIN invoices i ON i.id=o.invoice_id JOIN factoring_parties d ON d.id=i.debtor_party_id
     WHERE o.status='open' AND i.status='publicada' AND o.expires_at>$1 ORDER BY o.expires_at LIMIT 50`, [iso(nowMs(now))]);
-  const visible = rows.filter(r => r.issuer_user_id !== userId && r.debtor_user_id !== userId);
+  const allowSelf = sameUserRolesAllowed(settings);
+  const visible = rows.filter(r => allowSelf || (r.issuer_user_id !== userId && r.debtor_user_id !== userId));
   const shown = await hydrateInvoices(db, visible, 'investor', settings);
   const offers = visible.map((row, i) => {
     const offer = { id: row.offer_id, status: row.offer_status, rate_bps: row.rate_bps, fee_bps: row.fee_bps, expires_at: row.offer_expires_at };
-    const evaluation = evaluateOffer({ offer, invoice: row, investor, debtorUserId: row.debtor_user_id, now, holidays });
+    const evaluation = evaluateOffer({ offer, invoice: row, investor, debtorUserId: row.debtor_user_id, now, holidays, allowSelf });
     return { offerId: row.offer_id, invoice: shown[i], expiresAt: new Date(row.offer_expires_at).toISOString(),
       quote: evaluation.quote ? { ...publicQuote(evaluation.quote), takeable: evaluation.takeable, blockedReason: evaluation.blockedReason } : null };
   });
@@ -133,8 +135,9 @@ export async function quoteOffer(db, userId, offerId, { now, settings, holidays 
   const ownTake = (await db.query('SELECT 1 FROM invoice_takes WHERE offer_id=$1 AND investor_user_id=$2', [offerId, userId])).rows[0];
   // Only open offers are visible, except to the investor who took them.
   if (!ownTake && (offer.status !== 'open' || invoice.status !== 'publicada')) throw new PaymentError('offer_not_found', 404);
-  if (investor.user_id === invoice.issuer_user_id || investor.user_id === debtor.user_id) throw new PaymentError('offer_not_found', 404);
-  const evaluation = evaluateOffer({ offer, invoice, investor, debtorUserId: debtor.user_id, now, holidays });
+  const allowSelf = sameUserRolesAllowed(settings);
+  if (!allowSelf && (investor.user_id === invoice.issuer_user_id || investor.user_id === debtor.user_id)) throw new PaymentError('offer_not_found', 404);
+  const evaluation = evaluateOffer({ offer, invoice, investor, debtorUserId: debtor.user_id, now, holidays, allowSelf });
   const [shown] = await hydrateInvoices(db, [invoice], 'investor', settings);
   return { offer: { id: offer.id, status: offer.status, expiresAt: new Date(offer.expires_at).toISOString(), rateBps: offer.rate_bps, feeBps: offer.fee_bps },
     invoice: shown,
@@ -169,7 +172,8 @@ export async function createTake(db, userId, offerId, body, idempotencyKey, { no
   const invoice = (await db.query(`SELECT ${INVOICE_COLUMNS} FROM invoices i WHERE i.id=$1`, [offer.invoice_id])).rows[0];
   const { issuer, debtor } = await partiesOf(db, invoice);
   const check = (o, inv) => {
-    const evaluation = evaluateOffer({ offer: o, invoice: inv, investor, debtorUserId: debtor.user_id, now, holidays });
+    const evaluation = evaluateOffer({ offer: o, invoice: inv, investor, debtorUserId: debtor.user_id, now, holidays,
+      allowSelf: sameUserRolesAllowed(settings) });
     if (evaluation.blockedReason) throw new PaymentError(evaluation.blockedReason, BLOCKED_STATUS[evaluation.blockedReason]);
     if (evaluation.quote.investorOutlayCents !== expectedOutlay) throw new TermsChangedError(publicQuote(evaluation.quote));
     return evaluation;

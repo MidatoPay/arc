@@ -40,6 +40,13 @@ export function twentyOneEnvironment(env = process.env) {
     ready: twentyOneKeyMatches(env, environment) });
 }
 
+/**
+ * Simulated payments move no money, so one pilot user may hold the issuer, debtor and
+ * investor roles of the same invoice to walk the whole cycle alone. With live payments
+ * the three must be different users (D-07).
+ */
+export const sameUserRolesAllowed = settings => settings?.paymentsMode === 'simulated';
+
 export function factoringSettings(env = process.env) {
   const paymentsMode = env.FACTORING_PAYMENTS_MODE?.trim() || 'disabled';
   if (!PAYMENT_MODES.includes(paymentsMode)) throw invalid('payments_mode');

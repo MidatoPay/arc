@@ -38,7 +38,7 @@ export function createInvoicesHandler(adapters = {}) {
       const now = adapters.now || Date.now;
       if (named === 'debtors') {
         await requireRole(db, userId, 'issuer');
-        return json(200, { debtors: await listDebtors(db, userId) });
+        return json(200, { debtors: await listDebtors(db, userId, { settings }) });
       }
       if (!id && method === 'GET') {
         const view = event.queryStringParameters?.view || 'issued';
@@ -53,7 +53,9 @@ export function createInvoicesHandler(adapters = {}) {
         return json(existing ? 200 : 201, { invoice: shown });
       }
       if (!action) {
-        const { invoice, timeline } = await getInvoice(db, userId, id, { settings });
+        const as = event.queryStringParameters?.as || null;
+        if (as !== null && !['issuer', 'debtor'].includes(as)) throw new PaymentError('invalid_view', 400);
+        const { invoice, timeline } = await getInvoice(db, userId, id, { settings, as });
         return json(200, { invoice, timeline });
       }
       parseBody(event, { empty: true });
