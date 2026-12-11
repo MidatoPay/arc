@@ -22,3 +22,7 @@ contracts/broadcast
 # Logs can carry tokens, request bodies or personal data.
 *.log
 npm-debug.log*
+# Local Kiro working specs (not part of the product docs).
+.kiro/specs/
+# Test parties files (even with invented CUITs) stay out of the repo.
+*partes*.json
